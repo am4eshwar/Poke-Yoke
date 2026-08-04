@@ -15,20 +15,6 @@ locals {
   }
 }
 
-# 0. Enable Required APIs
-
-resource "google_project_service" "required_apis" {
-  for_each = toset([
-    "cloudkms.googleapis.com",
-    "bigquery.googleapis.com",
-    "iam.googleapis.com",
-    "storage.googleapis.com"
-  ])
-
-  project            = var.project_id
-  service            = each.key
-  disable_on_destroy = false
-}
 
 # 1. KMS — Customer-Managed Encryption Keys (CMEK)
 
@@ -36,8 +22,6 @@ resource "google_kms_key_ring" "poka_yoke" {
   name     = "${local.resource_prefix}-keyring"
   location = var.region
   project  = var.project_id
-
-  depends_on = [google_project_service.required_apis]
 }
 
 resource "google_kms_crypto_key" "data_encryption_key" {
@@ -45,8 +29,6 @@ resource "google_kms_crypto_key" "data_encryption_key" {
   key_ring        = google_kms_key_ring.poka_yoke.id
   rotation_period = var.kms_key_rotation_period
   purpose         = "ENCRYPT_DECRYPT"
-
-  depends_on = [google_project_service.required_apis]
 
   lifecycle {
     prevent_destroy = true
@@ -126,8 +108,7 @@ resource "google_storage_bucket" "d0_raw_landing" {
 
   # CMEK IAM grant must exist before the bucket can use the key
   depends_on = [
-    google_kms_crypto_key_iam_member.gcs_cmek_access,
-    google_project_service.required_apis
+    google_kms_crypto_key_iam_member.gcs_cmek_access
   ]
 }
 
@@ -158,7 +139,6 @@ resource "google_bigquery_dataset" "d1_staged" {
   })
 
   depends_on = [
-    google_project_service.required_apis,
     google_kms_crypto_key_iam_member.bq_cmek_access
   ]
 }
