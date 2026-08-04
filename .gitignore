@@ -1,0 +1,57 @@
+# ============================================================
+# Terraform state, creds, and build artifacts
+# ============================================================
+
+# Terraform
+*.tfstate
+*.tfstate.*
+*.tfstate.backup
+.terraform/
+.terraform.lock.hcl
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+# *.tfvars
+!terraform.tfvars.example
+
+# Secrets — NEVER commit these
+*.pem
+*.key
+*.env
+.env.*
+credentials.json
+service-account*.json
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+*.egg
+.venv/
+venv/
+env/
+db.sqlite3
+
+# IDE
+.vscode/
+.idea/
+.agents/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Executables & Archives
+*.exe
+*.zip
+*.tar.gz

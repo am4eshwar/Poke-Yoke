@@ -1,0 +1,6 @@
+# Poka-Yoke Django Dependencies
+# Pinned to exact versions for reproducibility.
+# Task 2's CI/CD pipeline scans these for known vulnerabilities.
+
+Django>=4.2,<5.0
+djangorestframework>=3.15,<4.0

@@ -1,0 +1,391 @@
+# Poka-Yoke Automated CI/CD Build Gate
+
+name: "Poka-Yoke Build Gate"
+
+on:
+  push:
+    branches: [main, develop, staging]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+
+# Minimal Permissions (Least Privilege)
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+  security-events: write
+
+# Cancel in-progress runs for the same PR/branch to save
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}"
+  cancel-in-progress: true
+
+env:
+  TF_VERSION: "1.5.7"
+  TF_WORKING_DIR: "terraform"
+  PYTHON_VERSION: "3.11"
+
+# JOB 1: SECURITY & QUALITY GATE
+jobs:
+  gate:
+    name: " Security & Quality Gate"
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      # Setup
+      - name: " Checkout Repository"
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # Full git history required for gitleaks
+
+      - name: " Setup Terraform ${{ env.TF_VERSION }}"
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      # GATE 1/6  Terraform Format Check
+      - name: " Gate 1/6  Terraform Format Check"
+        id: fmt
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          set -euo pipefail
+          echo "  GATE 1/6: terraform fmt -check"
+
+          if ! terraform fmt -check -recursive -diff; then
+            echo ""
+            echo "::error:: GATE 1 FAILED: Terraform formatting errors detected."
+            echo "::error::Fix: Run 'terraform fmt -recursive' locally, then push."
+            exit 1
+          fi
+
+          echo " Gate 1/6 PASSED  Terraform formatting is canonical."
+
+      # GATE 2/6  Terraform Init & Validate
+      - name: " Gate 2/6  Terraform Validate"
+        id: validate
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          set -euo pipefail
+          echo "  GATE 2/6: terraform validate"
+
+          # Init without backend  we only need provider schemas
+          terraform init -backend=false -input=false 2>&1
+
+          if ! terraform validate; then
+            echo ""
+            echo "::error:: GATE 2 FAILED: Terraform validation errors."
+            exit 1
+          fi
+
+          echo " Gate 2/6 PASSED  Terraform configuration is valid."
+
+      # GATE 3/6  Terraform Linting (tflint)
+      - name: " Setup tflint"
+        uses: terraform-linters/setup-tflint@v4
+        with:
+          tflint_version: "v0.50.3"
+
+      - name: " Gate 3/6  Terraform Lint (tflint)"
+        id: tflint
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          set -euo pipefail
+          echo "  GATE 3/6: tflint"
+
+          tflint --init
+          if ! tflint --recursive --format=compact; then
+            echo ""
+            echo "::error:: GATE 3 FAILED: Terraform linting errors detected."
+            exit 1
+          fi
+
+          echo " Gate 3/6 PASSED  Terraform linting clean."
+
+      # GATE 4/6  IaC Security Scan (tfsec)
+      - name: " Gate 4/6  IaC Security Scan (tfsec)"
+        id: tfsec
+        uses: aquasecurity/tfsec-action@v1.0.3
+        with:
+          working_directory: ${{ env.TF_WORKING_DIR }}
+          soft_fail: false
+          format: lovely
+          additional_args: "--minimum-severity MEDIUM"
+
+      # GATE 5/6  Secret Detection (gitleaks)
+      - name: " Gate 5/6  Secret Detection (gitleaks)"
+        id: gitleaks
+        run: |
+          wget -qO- https://github.com/gitleaks/gitleaks/releases/download/v8.18.2/gitleaks_8.18.2_linux_x64.tar.gz | tar -xz
+          ./gitleaks detect --source . -v
+
+      # GATE 6/6  Python Lint & Security
+      - name: " Setup Python ${{ env.PYTHON_VERSION }}"
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: " Gate 6/6  Python Lint & Security"
+        id: python
+        run: |
+          set -euo pipefail
+          echo "  GATE 6/6: Python Lint & Security"
+
+          # Find Python files (exclude venv, cache, migrations)
+          PYTHON_FILES=$(find . -name "*.py" \
+            -not -path "./.venv/*" \
+            -not -path "./venv/*" \
+            -not -path "./**/migrations/*" \
+            -not -path "./__pycache__/*" \
+            -not -path "./.terraform/*" \
+            2>/dev/null || true)
+
+          if [ -z "$PYTHON_FILES" ]; then
+            echo "  No Python files found  Gate 6/6 SKIPPED (will activate with Task 3)."
+            exit 0
+          fi
+
+          echo "Found Python files  installing scanners..."
+          pip install --quiet ruff bandit
+
+          # 6a: Ruff (Fast Python Linter)
+          echo ""
+          echo " Ruff Lint Check "
+          if ! ruff check . --output-format=github \
+            --exclude=".venv,venv,__pycache__,.terraform,migrations"; then
+            echo ""
+            echo "::error:: GATE 6 FAILED: Python linting errors detected (ruff)."
+            echo "::error::Fix: Run 'ruff check --fix .' locally."
+            exit 1
+          fi
+          echo " Ruff lint passed."
+
+          # 6b: Bandit (Python Security Scanner)
+          echo ""
+          echo " Bandit Security Scan "
+          if ! bandit -r . \
+            --exclude="./.venv,./venv,./__pycache__,./.terraform" \
+            -ll \
+            --format json \
+            --output bandit-report.json 2>/dev/null; then
+
+            echo ""
+            echo "::error:: GATE 6 FAILED: Python security issues detected (bandit)."
+            echo " Bandit Report "
+            python -m json.tool bandit-report.json 2>/dev/null || cat bandit-report.json
+            exit 1
+          fi
+          echo " Bandit security scan passed."
+
+          echo ""
+          echo " Gate 6/6 PASSED  Python lint & security clean."
+
+      # GATE SUMMARY
+      - name: " Gate Summary  All Checks Passed"
+        if: success()
+        run: |
+          echo ""
+          echo ""
+          echo "    ALL 6 GATES PASSED  BUILD CLEARED   "
+          echo ""
+          echo "   Gate 1/6: Terraform Format             "
+          echo "   Gate 2/6: Terraform Validate            "
+          echo "   Gate 3/6: Terraform Lint (tflint)       "
+          echo "   Gate 4/6: IaC Security (tfsec)          "
+          echo "   Gate 5/6: Secret Detection (gitleaks)   "
+          echo "   Gate 6/6: Python Lint & Security        "
+          echo ""
+          echo "  Build is CLEARED for deployment.           "
+          echo ""
+
+  # JOB 2: QUARANTINE  Triggered on ANY gate failure
+  quarantine:
+    name: " Quarantine Build"
+    needs: gate
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+      issues: write
+      contents: read
+
+    steps:
+      # Quarantine PR
+      - name: " Quarantine  Label & Comment on PR"
+        if: github.event_name == 'pull_request'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const prNumber = context.issue.number;
+
+            // Create labels if they don't exist (first run)
+            const labels = ['quarantined', 'security-review-required'];
+            for (const label of labels) {
+              try {
+                await github.rest.issues.getLabel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  name: label,
+                });
+              } catch (e) {
+                if (e.status === 404) {
+                  await github.rest.issues.createLabel({
+                    owner: context.repo.owner,
+                    repo: context.repo.repo,
+                    name: label,
+                    color: label.includes('quarantined') ? 'B60205' : 'D93F0B',
+                    description: label.includes('quarantined')
+                      ? 'Build quarantined by Poka-Yoke gate'
+                      : 'Requires security team review',
+                  });
+                }
+              }
+            }
+
+            // Add labels to the PR
+            await github.rest.issues.addLabels({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: prNumber,
+              labels: labels,
+            });
+
+            // Post quarantine comment
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: prNumber,
+              body: [
+                '##  BUILD QUARANTINED  Fail-Closed Gate Triggered',
+                '',
+                '**This PR has been automatically quarantined** because one or more security/quality gates failed.',
+                '',
+                '### What Was Detected',
+                'The Poka-Yoke CI/CD pipeline flagged one or more of:',
+                '-  Terraform formatting errors (`terraform fmt`)',
+                '-  Terraform validation or linting failures (`tflint`)',
+                '-  Infrastructure security misconfigurations (`tfsec`)',
+                '-  **Hardcoded API keys or secrets detected** (`gitleaks`)',
+                '-  Python code quality or security issues (`ruff` / `bandit`)',
+                '',
+                '### Required Actions',
+                '1.  Review the [failed workflow run](' + runUrl + ')',
+                '2.  Fix **ALL** reported issues locally',
+                '3.  Push a new commit  the gate re-runs automatically',
+                '4.  **Do NOT force-merge**  this gate is mandatory',
+                '',
+                '### If Secrets Were Detected',
+                '> **CRITICAL**: If `gitleaks` found hardcoded credentials:',
+                '> 1. **Rotate the exposed credentials immediately**',
+                '> 2. Remove them from code  use environment variables or secret managers',
+                '> 3. Check git history  the secret exists in previous commits too',
+                '> 4. Consider running `git filter-branch` or BFG Repo-Cleaner',
+                '',
+                '---',
+                '*Automated by Poka-Yoke Build Gate • Fail-Closed Design • ' + new Date().toISOString() + '*',
+              ].join('\n'),
+            });
+
+            core.warning(`PR #${prNumber} has been quarantined due to security gate failure.`);
+
+      # Create P0 Issue for main branch failures
+      - name: " Quarantine  Create P0 Security Issue (main branch)"
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const sha = context.sha.substring(0, 7);
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: ` P0 SECURITY: Build gate failed on main  ${sha}`,
+              body: [
+                '##  Critical: Code on main branch failed security gates',
+                '',
+                '| Field | Value |',
+                '|---|---|',
+                `| **Commit** | \`${context.sha}\` |`,
+                `| **Author** | @${context.actor} |`,
+                `| **Branch** | \`main\` |`,
+                `| **Workflow** | [View logs](${runUrl}) |`,
+                '',
+                '### Immediate Actions Required',
+                '1.  Review the workflow logs linked above',
+                '2.  Revert the commit if secrets were detected: `git revert ' + context.sha + '`',
+                '3.  **Rotate any exposed credentials immediately**',
+                '4.  Update `.gitleaks.toml` if this was a false positive',
+                '',
+                '---',
+                '*Automated by Poka-Yoke Build Gate*',
+              ].join('\n'),
+              labels: ['quarantined', 'security-review-required', 'P0'],
+            });
+
+            core.error(`SECURITY: Build gate failed on main branch at commit ${sha}. P0 issue created.`);
+
+  # JOB 3: DEPLOY  Only after ALL gates pass on main
+  deploy:
+    name: " Deploy Infrastructure"
+    needs: gate
+    if: success() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: staging
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: " Checkout Repository"
+        uses: actions/checkout@v4
+
+      - name: " Setup Terraform"
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: " Authenticate to Google Cloud"
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GOOGLE_CREDENTIALS }}
+
+      - name: " Terraform Init (with backend)"
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: terraform init -input=false
+
+      - name: " Terraform Plan"
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          terraform plan \
+            -var-file=terraform.tfvars \
+            -out=tfplan \
+            -input=false \
+            -detailed-exitcode || exit_code=$?
+
+          # Exit code 2 = changes detected (expected)
+          if [ "${exit_code:-0}" -eq 1 ]; then
+            echo "::error:: Terraform plan failed."
+            exit 1
+          fi
+
+      - name: " Terraform Apply"
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: terraform apply -auto-approve -input=false tfplan
+
+      - name: " Deployment Summary"
+        working-directory: ${{ env.TF_WORKING_DIR }}
+        run: |
+          echo ""
+          echo ""
+          echo "       DEPLOYMENT COMPLETE                "
+          echo ""
+          echo "  Environment: staging                       "
+          echo "  Commit:      ${{ github.sha }}             "
+          echo ""
+          echo ""
+          echo " Terraform Outputs "
+          terraform output

@@ -1,0 +1,12 @@
+""" Onboarding app configuration. """
+
+
+from django.apps import AppConfig
+
+
+class OnboardingConfig(AppConfig):
+    """ Configuration for the student onboarding application. """
+
+    default_auto_field = "django.db.models.BigAutoField"
+    name = "onboarding"
+    verbose_name = "Student Onboarding"

@@ -1,0 +1,69 @@
+# Ruff Configuration — Python Linter
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+
+# Exclude directories that shouldn't be linted
+exclude = [
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".terraform",
+    "migrations",
+    "*.egg-info",
+    "dist",
+    "build",
+]
+
+[tool.ruff.lint]
+# Enable these rule categories
+select = [
+    "E",    # pycodestyle errors
+    "W",    # pycodestyle warnings
+    "F",    # pyflakes
+    "I",    # isort (import ordering)
+    "N",    # pep8-naming
+    "UP",   # pyupgrade
+    "S",    # flake8-bandit (security)
+    "B",    # flake8-bugbear (common bugs)
+    "A",    # flake8-builtins (shadowing builtins)
+    "C4",   # flake8-comprehensions
+    "DTZ",  # flake8-datetimez (timezone-aware datetimes)
+    "DJ",   # flake8-django (Django best practices)
+    "T20",  # flake8-print (no print statements in prod)
+    "SIM",  # flake8-simplify
+]
+
+# Ignore specific rules that conflict with Django patterns
+ignore = [
+    "S101",   # assert usage (OK in tests)
+    "DJ001",  # null=True on CharField (sometimes needed)
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Allow print statements in management commands
+"**/management/commands/*.py" = ["T20"]
+# Allow assert in test files
+"**/tests.py" = ["S101"]
+"**/test_*.py" = ["S101"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["poka_yoke", "onboarding"]
+
+[tool.bandit]
+exclude_dirs = [
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".terraform",
+    "migrations",
+    "tests"
+]
+skips = []
+tests = [
+    "B105", "B106", "B107", "B201", "B301", "B303", "B306", "B307",
+    "B310", "B320", "B324", "B501", "B502", "B503", "B504", "B506",
+    "B602", "B603", "B604", "B605", "B606", "B607", "B608", "B609",
+    "B610", "B611", "B701", "B702", "B703"
+]
