@@ -1,4 +1,6 @@
 # Poka-Yoke Secure Staging — Core Infrastructure
+# Amreshwar Singh
+# [amreshwar48@gmail.com]
 
 # Local Values
 

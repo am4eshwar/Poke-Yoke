@@ -1,4 +1,6 @@
 #!/usr/bin/env python
+# Amreshwar Singh
+# [amreshwar48@gmail.com]
 """ Django's command-line utility for administrative tasks. """
 import os
 import sys
